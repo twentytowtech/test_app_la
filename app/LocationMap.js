@@ -43,14 +43,18 @@ function getDistanceInMeters(lat1, lon1, lat2, lon2) {
 export default function LocationMap() {
   const [userLocation, setUserLocation] = useState(null);
   const [distance, setDistance] = useState(null);
+  const [isInsideHotel, setIsInsideHotel] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
+  const [attendanceStatus, setAttendanceStatus] = useState("");
 
+  // Change this to your real hotel location
   const hotelLocation = {
     lat: 3.139,
     lng: 101.6869,
   };
 
+  // 100 meter hotel radius
   const allowedRadius = 100;
 
   const getLocation = () => {
@@ -67,10 +71,12 @@ export default function LocationMap() {
       (position) => {
         const employeeLat = position.coords.latitude;
         const employeeLng = position.coords.longitude;
+        const accuracy = position.coords.accuracy;
 
         const userPos = {
           lat: employeeLat,
           lng: employeeLng,
+          accuracy,
         };
 
         setUserLocation(userPos);
@@ -85,12 +91,16 @@ export default function LocationMap() {
         setDistance(calculatedDistance);
 
         if (calculatedDistance <= allowedRadius) {
-          setStatus("Inside hotel area. Check-in allowed.");
+          setIsInsideHotel(true);
+          setStatus("Inside hotel area. Attendance allowed.");
         } else {
-          setStatus("Outside hotel area. Check-in not allowed.");
+          setIsInsideHotel(false);
+          setStatus("Outside hotel area. Attendance not allowed.");
         }
       },
       (err) => {
+        setIsInsideHotel(false);
+
         if (err.code === 1) {
           setError("Location permission denied. Please allow location access.");
         } else if (err.code === 2) {
@@ -105,10 +115,46 @@ export default function LocationMap() {
       },
       {
         enableHighAccuracy: true,
-        timeout: 10000,
+        timeout: 15000,
         maximumAge: 0,
       }
     );
+  };
+
+  const handleAttendance = async (type) => {
+    if (!isInsideHotel || !userLocation) {
+      setAttendanceStatus("You are outside the hotel area.");
+      return;
+    }
+
+    const payload = {
+      employeeId: "EMP001", // replace with logged-in user id
+      type, // sign_in or sign_out
+      latitude: userLocation.lat,
+      longitude: userLocation.lng,
+      distanceFromHotel: distance,
+      hotelLatitude: hotelLocation.lat,
+      hotelLongitude: hotelLocation.lng,
+      allowedRadius,
+      time: new Date().toISOString(),
+    };
+
+    console.log("Attendance Payload:", payload);
+
+    // Later send this to your backend API
+    // await fetch("/api/attendance", {
+    //   method: "POST",
+    //   headers: {
+    //     "Content-Type": "application/json",
+    //   },
+    //   body: JSON.stringify(payload),
+    // });
+
+    if (type === "sign_in") {
+      setAttendanceStatus("Sign In successful.");
+    } else {
+      setAttendanceStatus("Sign Out successful.");
+    }
   };
 
   useEffect(() => {
@@ -122,12 +168,11 @@ export default function LocationMap() {
   return (
     <main style={{ padding: 20, fontFamily: "Arial, sans-serif" }}>
       <h1 style={{ fontSize: 26, fontWeight: "bold" }}>
-        Hotel Attendance Location
+        Hotel Employee Attendance
       </h1>
 
       <p style={{ marginTop: 10, color: "#555" }}>
-        This page checks employee mobile location and compares it with the hotel
-        area.
+        Employee can sign in and sign out only inside the hotel 100 meter area.
       </p>
 
       <button
@@ -143,7 +188,7 @@ export default function LocationMap() {
           cursor: "pointer",
         }}
       >
-        Check My Location
+        Refresh My Location
       </button>
 
       {status && (
@@ -152,8 +197,8 @@ export default function LocationMap() {
             marginTop: 20,
             padding: 15,
             borderRadius: 8,
-            background: status.includes("allowed") ? "#dcfce7" : "#fee2e2",
-            color: status.includes("allowed") ? "#166534" : "#991b1b",
+            background: isInsideHotel ? "#dcfce7" : "#fee2e2",
+            color: isInsideHotel ? "#166534" : "#991b1b",
             fontWeight: "bold",
           }}
         >
@@ -190,6 +235,13 @@ export default function LocationMap() {
             </p>
 
             <p>
+              <strong>GPS Accuracy:</strong>{" "}
+              {userLocation.accuracy
+                ? `${userLocation.accuracy.toFixed(2)} meters`
+                : "Unknown"}
+            </p>
+
+            <p>
               <strong>Distance from hotel:</strong>{" "}
               {distance ? distance.toFixed(2) : 0} meters
             </p>
@@ -200,6 +252,55 @@ export default function LocationMap() {
           </>
         )}
       </div>
+
+      <div style={{ marginTop: 25, display: "flex", gap: 12 }}>
+        <button
+          onClick={() => handleAttendance("sign_in")}
+          disabled={!isInsideHotel}
+          style={{
+            padding: "12px 22px",
+            background: isInsideHotel ? "#16a34a" : "#9ca3af",
+            color: "#fff",
+            border: "none",
+            borderRadius: 8,
+            fontSize: 16,
+            cursor: isInsideHotel ? "pointer" : "not-allowed",
+          }}
+        >
+          Sign In
+        </button>
+
+        <button
+          onClick={() => handleAttendance("sign_out")}
+          disabled={!isInsideHotel}
+          style={{
+            padding: "12px 22px",
+            background: isInsideHotel ? "#dc2626" : "#9ca3af",
+            color: "#fff",
+            border: "none",
+            borderRadius: 8,
+            fontSize: 16,
+            cursor: isInsideHotel ? "pointer" : "not-allowed",
+          }}
+        >
+          Sign Out
+        </button>
+      </div>
+
+      {attendanceStatus && (
+        <div
+          style={{
+            marginTop: 20,
+            padding: 15,
+            borderRadius: 8,
+            background: "#e0f2fe",
+            color: "#075985",
+            fontWeight: "bold",
+          }}
+        >
+          {attendanceStatus}
+        </div>
+      )}
 
       <div
         style={{
