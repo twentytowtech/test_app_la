@@ -24,6 +24,18 @@ const Circle = dynamic(
   { ssr: false }
 );
 
+const Polyline = dynamic(
+  () => import("react-leaflet").then((mod) => mod.Polyline),
+  { ssr: false }
+);
+
+const DEFAULT_HOTEL_LOCATION = {
+  lat: 3.194894,
+  lng: 101.5876497,
+};
+
+const DEFAULT_RADIUS = 500;
+
 function getDistanceInMeters(lat1, lon1, lat2, lon2) {
   const R = 6371000;
   const toRad = (value) => (value * Math.PI) / 180;
@@ -41,25 +53,38 @@ function getDistanceInMeters(lat1, lon1, lat2, lon2) {
 }
 
 export default function LocationMap() {
+  const [hotelLocation, setHotelLocation] = useState(DEFAULT_HOTEL_LOCATION);
   const [userLocation, setUserLocation] = useState(null);
+  const [allowedRadius, setAllowedRadius] = useState(DEFAULT_RADIUS);
   const [distance, setDistance] = useState(null);
   const [isInsideHotel, setIsInsideHotel] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [attendanceStatus, setAttendanceStatus] = useState("");
 
-  // Change this to your real hotel location
-  const hotelLocation = {
-    lat: 3.139,
-    lng: 101.6869,
+  const checkDistance = (hotel, employee, radius = allowedRadius) => {
+    const calculatedDistance = getDistanceInMeters(
+      hotel.lat,
+      hotel.lng,
+      employee.lat,
+      employee.lng
+    );
+
+    setDistance(calculatedDistance);
+
+    if (calculatedDistance <= radius) {
+      setIsInsideHotel(true);
+      setStatus(`Inside ${radius}m area. Attendance allowed.`);
+    } else {
+      setIsInsideHotel(false);
+      setStatus(`Outside ${radius}m area. Attendance not allowed.`);
+    }
   };
 
-  // 100 meter hotel radius
-  const allowedRadius = 100;
-
-  const getLocation = () => {
+  const getUserLocation = () => {
     setError("");
-    setStatus("Getting location...");
+    setStatus("Getting employee location...");
+    setAttendanceStatus("");
 
     if (!navigator.geolocation) {
       setError("Geolocation is not supported by this browser.");
@@ -69,34 +94,14 @@ export default function LocationMap() {
 
     navigator.geolocation.getCurrentPosition(
       (position) => {
-        const employeeLat = position.coords.latitude;
-        const employeeLng = position.coords.longitude;
-        const accuracy = position.coords.accuracy;
-
-        const userPos = {
-          lat: employeeLat,
-          lng: employeeLng,
-          accuracy,
+        const employeeLocation = {
+          lat: position.coords.latitude,
+          lng: position.coords.longitude,
+          accuracy: position.coords.accuracy,
         };
 
-        setUserLocation(userPos);
-
-        const calculatedDistance = getDistanceInMeters(
-          hotelLocation.lat,
-          hotelLocation.lng,
-          employeeLat,
-          employeeLng
-        );
-
-        setDistance(calculatedDistance);
-
-        if (calculatedDistance <= allowedRadius) {
-          setIsInsideHotel(true);
-          setStatus("Inside hotel area. Attendance allowed.");
-        } else {
-          setIsInsideHotel(false);
-          setStatus("Outside hotel area. Attendance not allowed.");
-        }
+        setUserLocation(employeeLocation);
+        checkDistance(hotelLocation, employeeLocation);
       },
       (err) => {
         setIsInsideHotel(false);
@@ -115,23 +120,76 @@ export default function LocationMap() {
       },
       {
         enableHighAccuracy: true,
-        timeout: 15000,
+        timeout: 20000,
         maximumAge: 0,
       }
     );
   };
 
-  const handleAttendance = async (type) => {
-    if (!isInsideHotel || !userLocation) {
-      setAttendanceStatus("You are outside the hotel area.");
+  const setHotelToMyCurrentLocation = () => {
+    if (!userLocation) {
+      setAttendanceStatus("Please click Refresh My Location first.");
+      return;
+    }
+
+    const newHotelLocation = {
+      lat: userLocation.lat,
+      lng: userLocation.lng,
+    };
+
+    setHotelLocation(newHotelLocation);
+    localStorage.setItem("hotelLocation", JSON.stringify(newHotelLocation));
+
+    checkDistance(newHotelLocation, userLocation);
+
+    setAttendanceStatus(
+      "Hotel marker changed to your current location. Now you are inside the radius for testing."
+    );
+  };
+
+  const resetHotelLocation = () => {
+    setHotelLocation(DEFAULT_HOTEL_LOCATION);
+    localStorage.setItem(
+      "hotelLocation",
+      JSON.stringify(DEFAULT_HOTEL_LOCATION)
+    );
+
+    if (userLocation) {
+      checkDistance(DEFAULT_HOTEL_LOCATION, userLocation);
+    }
+
+    setAttendanceStatus("Hotel marker reset to Apartment Permai Blok M.");
+  };
+
+  const handleRadiusChange = (value) => {
+    const radius = Number(value);
+    setAllowedRadius(radius);
+
+    if (hotelLocation && userLocation) {
+      checkDistance(hotelLocation, userLocation, radius);
+    }
+  };
+
+  const handleAttendance = (type) => {
+    setAttendanceStatus("");
+
+    if (!userLocation) {
+      setAttendanceStatus("Please refresh employee location first.");
+      return;
+    }
+
+    if (!isInsideHotel) {
+      setAttendanceStatus("You are outside the allowed area.");
       return;
     }
 
     const payload = {
-      employeeId: "EMP001", // replace with logged-in user id
-      type, // sign_in or sign_out
+      employeeId: "EMP001",
+      hotelId: "APARTMENT_PERMAI_BLOK_M",
+      type,
       latitude: userLocation.lat,
       longitude: userLocation.lng,
+      gpsAccuracy: userLocation.accuracy,
       distanceFromHotel: distance,
       hotelLatitude: hotelLocation.lat,
       hotelLongitude: hotelLocation.lng,
@@ -141,15 +199,6 @@ export default function LocationMap() {
 
     console.log("Attendance Payload:", payload);
 
-    // Later send this to your backend API
-    // await fetch("/api/attendance", {
-    //   method: "POST",
-    //   headers: {
-    //     "Content-Type": "application/json",
-    //   },
-    //   body: JSON.stringify(payload),
-    // });
-
     if (type === "sign_in") {
       setAttendanceStatus("Sign In successful.");
     } else {
@@ -158,7 +207,13 @@ export default function LocationMap() {
   };
 
   useEffect(() => {
-    getLocation();
+    const savedHotel = localStorage.getItem("hotelLocation");
+
+    if (savedHotel) {
+      setHotelLocation(JSON.parse(savedHotel));
+    }
+
+    getUserLocation();
   }, []);
 
   const mapCenter = userLocation
@@ -168,28 +223,80 @@ export default function LocationMap() {
   return (
     <main style={{ padding: 20, fontFamily: "Arial, sans-serif" }}>
       <h1 style={{ fontSize: 26, fontWeight: "bold" }}>
-        Hotel Employee Attendance
+        Apartment Attendance
       </h1>
 
       <p style={{ marginTop: 10, color: "#555" }}>
-        Employee can sign in and sign out only inside the hotel 100 meter area.
+        Employee can sign in and sign out only inside the allowed radius.
       </p>
 
-      <button
-        onClick={getLocation}
-        style={{
-          marginTop: 20,
-          padding: "12px 20px",
-          background: "#2563eb",
-          color: "#fff",
-          border: "none",
-          borderRadius: 8,
-          fontSize: 16,
-          cursor: "pointer",
-        }}
-      >
-        Refresh My Location
-      </button>
+      <div style={{ marginTop: 20, display: "flex", gap: 10, flexWrap: "wrap" }}>
+        <button
+          onClick={getUserLocation}
+          style={{
+            padding: "12px 20px",
+            background: "#2563eb",
+            color: "#fff",
+            border: "none",
+            borderRadius: 8,
+            fontSize: 16,
+            cursor: "pointer",
+          }}
+        >
+          Refresh My Location
+        </button>
+
+        <button
+          onClick={setHotelToMyCurrentLocation}
+          style={{
+            padding: "12px 20px",
+            background: "#7c3aed",
+            color: "#fff",
+            border: "none",
+            borderRadius: 8,
+            fontSize: 16,
+            cursor: "pointer",
+          }}
+        >
+          Test: Set Hotel Marker To My Location
+        </button>
+
+        <button
+          onClick={resetHotelLocation}
+          style={{
+            padding: "12px 20px",
+            background: "#64748b",
+            color: "#fff",
+            border: "none",
+            borderRadius: 8,
+            fontSize: 16,
+            cursor: "pointer",
+          }}
+        >
+          Reset Hotel Marker
+        </button>
+      </div>
+
+      <div style={{ marginTop: 20 }}>
+        <label>
+          <strong>Allowed Radius: </strong>
+          <select
+            value={allowedRadius}
+            onChange={(e) => handleRadiusChange(e.target.value)}
+            style={{
+              padding: 8,
+              borderRadius: 6,
+              border: "1px solid #ccc",
+            }}
+          >
+            <option value={100}>100 meters</option>
+            <option value={300}>300 meters</option>
+            <option value={500}>500 meters</option>
+            <option value={1000}>1000 meters</option>
+            <option value={5000}>5000 meters test</option>
+          </select>
+        </label>
+      </div>
 
       {status && (
         <div
@@ -221,13 +328,21 @@ export default function LocationMap() {
         </div>
       )}
 
-      <div style={{ marginTop: 20 }}>
+      <div
+        style={{
+          marginTop: 20,
+          padding: 15,
+          background: "#f8fafc",
+          border: "1px solid #e5e7eb",
+          borderRadius: 10,
+        }}
+      >
         <p>
-          <strong>Hotel Location:</strong> {hotelLocation.lat},{" "}
+          <strong>Hotel/Apartment Marker:</strong> {hotelLocation.lat},{" "}
           {hotelLocation.lng}
         </p>
 
-        {userLocation && (
+        {userLocation ? (
           <>
             <p>
               <strong>Your Location:</strong> {userLocation.lat},{" "}
@@ -242,14 +357,25 @@ export default function LocationMap() {
             </p>
 
             <p>
-              <strong>Distance from hotel:</strong>{" "}
-              {distance ? distance.toFixed(2) : 0} meters
+              <strong>Distance from marker:</strong>{" "}
+              {distance ? `${distance.toFixed(2)} meters` : "Checking..."}
             </p>
 
             <p>
               <strong>Allowed Radius:</strong> {allowedRadius} meters
             </p>
+
+            <p>
+              <strong>Current Status:</strong>{" "}
+              {isInsideHotel
+                ? `Inside ${allowedRadius}m radius`
+                : `Outside ${allowedRadius}m radius`}
+            </p>
           </>
+        ) : (
+          <p>
+            <strong>Your Location:</strong> Not detected yet
+          </p>
         )}
       </div>
 
@@ -305,7 +431,7 @@ export default function LocationMap() {
       <div
         style={{
           marginTop: 20,
-          height: 450,
+          height: 500,
           width: "100%",
           borderRadius: 12,
           overflow: "hidden",
@@ -314,7 +440,7 @@ export default function LocationMap() {
       >
         <MapContainer
           center={mapCenter}
-          zoom={17}
+          zoom={16}
           style={{ height: "100%", width: "100%" }}
         >
           <TileLayer
@@ -327,8 +453,19 @@ export default function LocationMap() {
             radius={allowedRadius}
           />
 
+          <Marker position={[hotelLocation.lat, hotelLocation.lng]} />
+
           {userLocation && (
             <Marker position={[userLocation.lat, userLocation.lng]} />
+          )}
+
+          {userLocation && (
+            <Polyline
+              positions={[
+                [hotelLocation.lat, hotelLocation.lng],
+                [userLocation.lat, userLocation.lng],
+              ]}
+            />
           )}
         </MapContainer>
       </div>
