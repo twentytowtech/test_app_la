@@ -52,6 +52,37 @@ function getDistanceInMeters(lat1, lon1, lat2, lon2) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+function getTodayDate() {
+  return new Date().toISOString().split("T")[0];
+}
+
+function formatTime(dateString) {
+  if (!dateString) return "-";
+
+  return new Date(dateString).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function calculateTotalMinutes(signInTime, signOutTime) {
+  if (!signInTime || !signOutTime) return 0;
+
+  const start = new Date(signInTime).getTime();
+  const end = new Date(signOutTime).getTime();
+
+  return Math.max(0, Math.round((end - start) / 60000));
+}
+
+function formatMinutes(minutes) {
+  if (!minutes) return "-";
+
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+
+  return `${h}h ${m}m`;
+}
+
 export default function LocationMap() {
   const [hotelLocation, setHotelLocation] = useState(DEFAULT_HOTEL_LOCATION);
   const [userLocation, setUserLocation] = useState(null);
@@ -61,6 +92,11 @@ export default function LocationMap() {
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [attendanceStatus, setAttendanceStatus] = useState("");
+  const [attendanceRecords, setAttendanceRecords] = useState([]);
+
+  const employeeId = "EMP001";
+  const employeeName = "Demo Employee";
+  const hotelId = "APARTMENT_PERMAI_BLOK_M";
 
   const checkDistance = (hotel, employee, radius = allowedRadius) => {
     const calculatedDistance = getDistanceInMeters(
@@ -79,6 +115,19 @@ export default function LocationMap() {
       setIsInsideHotel(false);
       setStatus(`Outside ${radius}m area. Attendance not allowed.`);
     }
+  };
+
+  const loadAttendanceRecords = () => {
+    const saved = localStorage.getItem("attendanceRecords");
+
+    if (saved) {
+      setAttendanceRecords(JSON.parse(saved));
+    }
+  };
+
+  const saveAttendanceRecords = (records) => {
+    localStorage.setItem("attendanceRecords", JSON.stringify(records));
+    setAttendanceRecords(records);
   };
 
   const getUserLocation = () => {
@@ -183,27 +232,97 @@ export default function LocationMap() {
       return;
     }
 
-    const payload = {
-      employeeId: "EMP001",
-      hotelId: "APARTMENT_PERMAI_BLOK_M",
-      type,
-      latitude: userLocation.lat,
-      longitude: userLocation.lng,
-      gpsAccuracy: userLocation.accuracy,
-      distanceFromHotel: distance,
-      hotelLatitude: hotelLocation.lat,
-      hotelLongitude: hotelLocation.lng,
-      allowedRadius,
-      time: new Date().toISOString(),
-    };
+    const today = getTodayDate();
+    const now = new Date().toISOString();
 
-    console.log("Attendance Payload:", payload);
+    const saved = localStorage.getItem("attendanceRecords");
+    const records = saved ? JSON.parse(saved) : [];
+
+    const existingIndex = records.findIndex(
+      (record) =>
+        record.employeeId === employeeId &&
+        record.hotelId === hotelId &&
+        record.attendanceDate === today
+    );
 
     if (type === "sign_in") {
+      if (existingIndex !== -1 && records[existingIndex].signIn) {
+        setAttendanceStatus("You already signed in today.");
+        return;
+      }
+
+      const signInData = {
+        time: now,
+        latitude: userLocation.lat,
+        longitude: userLocation.lng,
+        gpsAccuracy: userLocation.accuracy,
+        distanceFromHotel: distance,
+      };
+
+      const newRecord = {
+        id: `${employeeId}-${today}`,
+        employeeId,
+        employeeName,
+        hotelId,
+        attendanceDate: today,
+        signIn: signInData,
+        signOut: null,
+        totalMinutes: 0,
+        status: "present",
+      };
+
+      const updatedRecords = [newRecord, ...records];
+
+      saveAttendanceRecords(updatedRecords);
       setAttendanceStatus("Sign In successful.");
-    } else {
-      setAttendanceStatus("Sign Out successful.");
+      return;
     }
+
+    if (type === "sign_out") {
+      if (existingIndex === -1 || !records[existingIndex].signIn) {
+        setAttendanceStatus("Please sign in first before sign out.");
+        return;
+      }
+
+      if (records[existingIndex].signOut) {
+        setAttendanceStatus("You already signed out today.");
+        return;
+      }
+
+      const signOutData = {
+        time: now,
+        latitude: userLocation.lat,
+        longitude: userLocation.lng,
+        gpsAccuracy: userLocation.accuracy,
+        distanceFromHotel: distance,
+      };
+
+      const totalMinutes = calculateTotalMinutes(
+        records[existingIndex].signIn.time,
+        signOutData.time
+      );
+
+      records[existingIndex] = {
+        ...records[existingIndex],
+        signOut: signOutData,
+        totalMinutes,
+        status: "completed",
+      };
+
+      saveAttendanceRecords(records);
+
+      setAttendanceStatus(
+        `Sign Out successful. Total working time: ${formatMinutes(
+          totalMinutes
+        )}.`
+      );
+    }
+  };
+
+  const clearAttendanceRecords = () => {
+    localStorage.removeItem("attendanceRecords");
+    setAttendanceRecords([]);
+    setAttendanceStatus("Attendance records cleared.");
   };
 
   useEffect(() => {
@@ -213,6 +332,7 @@ export default function LocationMap() {
       setHotelLocation(JSON.parse(savedHotel));
     }
 
+    loadAttendanceRecords();
     getUserLocation();
   }, []);
 
@@ -274,6 +394,21 @@ export default function LocationMap() {
           }}
         >
           Reset Hotel Marker
+        </button>
+
+        <button
+          onClick={clearAttendanceRecords}
+          style={{
+            padding: "12px 20px",
+            background: "#991b1b",
+            color: "#fff",
+            border: "none",
+            borderRadius: 8,
+            fontSize: 16,
+            cursor: "pointer",
+          }}
+        >
+          Clear Records
         </button>
       </div>
 
@@ -358,7 +493,7 @@ export default function LocationMap() {
 
             <p>
               <strong>Distance from marker:</strong>{" "}
-              {distance ? `${distance.toFixed(2)} meters` : "Checking..."}
+              {distance !== null ? `${distance.toFixed(2)} meters` : "Checking..."}
             </p>
 
             <p>
@@ -469,6 +604,80 @@ export default function LocationMap() {
           )}
         </MapContainer>
       </div>
+
+      <div style={{ marginTop: 30 }}>
+        <h2 style={{ fontSize: 22, fontWeight: "bold" }}>
+          Attendance Records
+        </h2>
+
+        {attendanceRecords.length === 0 ? (
+          <p style={{ marginTop: 10, color: "#555" }}>
+            No attendance records yet.
+          </p>
+        ) : (
+          <div style={{ overflowX: "auto", marginTop: 15 }}>
+            <table
+              style={{
+                width: "100%",
+                borderCollapse: "collapse",
+                background: "#fff",
+              }}
+            >
+              <thead>
+                <tr style={{ background: "#f1f5f9" }}>
+                  <th style={thStyle}>Date</th>
+                  <th style={thStyle}>Employee</th>
+                  <th style={thStyle}>Sign In</th>
+                  <th style={thStyle}>Sign Out</th>
+                  <th style={thStyle}>Total Time</th>
+                  <th style={thStyle}>Status</th>
+                  <th style={thStyle}>In Distance</th>
+                  <th style={thStyle}>Out Distance</th>
+                </tr>
+              </thead>
+
+              <tbody>
+                {attendanceRecords.map((record) => (
+                  <tr key={record.id}>
+                    <td style={tdStyle}>{record.attendanceDate}</td>
+                    <td style={tdStyle}>{record.employeeName}</td>
+                    <td style={tdStyle}>{formatTime(record.signIn?.time)}</td>
+                    <td style={tdStyle}>{formatTime(record.signOut?.time)}</td>
+                    <td style={tdStyle}>
+                      {formatMinutes(record.totalMinutes)}
+                    </td>
+                    <td style={tdStyle}>{record.status}</td>
+                    <td style={tdStyle}>
+                      {record.signIn?.distanceFromHotel !== null &&
+                      record.signIn?.distanceFromHotel !== undefined
+                        ? `${record.signIn.distanceFromHotel.toFixed(2)}m`
+                        : "-"}
+                    </td>
+                    <td style={tdStyle}>
+                      {record.signOut?.distanceFromHotel !== null &&
+                      record.signOut?.distanceFromHotel !== undefined
+                        ? `${record.signOut.distanceFromHotel.toFixed(2)}m`
+                        : "-"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </main>
   );
 }
+
+const thStyle = {
+  padding: 10,
+  border: "1px solid #e5e7eb",
+  textAlign: "left",
+  fontWeight: "bold",
+};
+
+const tdStyle = {
+  padding: 10,
+  border: "1px solid #e5e7eb",
+};
